@@ -1,3 +1,4 @@
+import { isActive } from './util.js';
 import { connect } from 'cloudflare:sockets';
 import { parseVless, toBytes, readFirstMessage } from './vless-proto.js';
 
