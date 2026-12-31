@@ -1,0 +1,15 @@
+{
+  "name": "vless-panel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Simple VLESS-over-WebSocket panel on Cloudflare Workers and D1",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 execute vless-panel --local --file=./schema.sql",
+    "db:remote": "wrangler d1 execute vless-panel --remote --file=./schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
