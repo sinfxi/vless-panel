@@ -1,17 +1,19 @@
-import { isActive } from './util.js';
+import { isActive, safeEqual } from './util.js';
 import { connect } from 'cloudflare:sockets';
 import { parseVless, toBytes, readFirstMessage } from './vless-proto.js';
+import { parseTrojan, parseTrojanUdp, trojanHash } from './trojan-proto.js';
 
-const userCache = new Map();
-const USER_TTL = 5000;
+async function findVlessUser(env, uuid) {
+  return env.DB.prepare('SELECT * FROM vp_users WHERE uuid = ?').bind(uuid).first();
+}
 
-async function findUser(env, uuid) {
-  const now = Date.now();
-  const hit = userCache.get(uuid);
-  if (hit && hit.exp > now) return hit.user;
-  const user = await env.DB.prepare('SELECT * FROM vp_users WHERE uuid = ?').bind(uuid).first();
-  if (user) userCache.set(uuid, { user, exp: now + USER_TTL });
-  return user;
+// Trojan has no UUID: the password is the user's UUID, and the client sends SHA-224 of it.
+async function findTrojanUser(env, hash) {
+  const res = await env.DB.prepare('SELECT * FROM vp_users WHERE enabled = 1').all();
+  for (const u of res.results || []) {
+    if (safeEqual(trojanHash(u.uuid), hash)) return u;
+  }
+  return null;
 }
 
 function decodeBase64(str) {
@@ -66,25 +68,33 @@ async function flow(server, env, state, early) {
   let writer = null;
   try {
     let buf = early && early.byteLength ? early : new Uint8Array(0);
-    let parsed = parseVless(buf);
+    let kind = null;
+    let parsed = null;
     while (!parsed) {
-      if (buf.byteLength > 8192) throw new Error('bad vless header');
+      if (buf.byteLength > 0) {
+        // VLESS starts with version 0x00; Trojan starts with an ASCII hex hash.
+        kind = buf[0] === 0 ? 'vless' : 'trojan';
+        parsed = kind === 'vless' ? parseVless(buf) : parseTrojan(buf);
+      }
+      if (parsed) break;
+      if (buf.byteLength > 8192) throw new Error('bad ' + (kind || 'proxy') + ' header');
       const msg = toBytes(await readFirstMessage(server));
       const next = new Uint8Array(buf.byteLength + msg.byteLength);
       next.set(buf);
       next.set(msg, buf.byteLength);
       buf = next;
-      parsed = parseVless(buf);
     }
 
+    if (kind === 'trojan' && parsed.cmd !== 1 && parsed.cmd !== 3) throw new Error('unsupported trojan command');
+
     // Start the target connection and the user lookup at the same time.
-    const userPromise = findUser(env, parsed.uuid);
+    const userPromise = kind === 'vless' ? findVlessUser(env, parsed.uuid) : findTrojanUser(env, parsed.hash);
     let socket = null;
     if (parsed.cmd === 1) {
       if (parsed.port === 25) throw new Error('tcp port 25 is prohibited by Cloudflare');
       socket = connect({ hostname: parsed.host, port: parsed.port });
       state.socket = socket;
-      socket.opened.catch((e) => console.error('vless: connect failed', parsed.host, parsed.port, e && e.message));
+      socket.opened.catch((e) => console.error('proxy: connect failed', parsed.host, parsed.port, e && e.message));
     }
 
     const user = await userPromise;
@@ -92,12 +102,11 @@ async function flow(server, env, state, early) {
     state.user = user;
 
     const limit = user.quota_bytes > 0 ? user.quota_bytes - user.used_bytes : Infinity;
-
     const overLimit = () => state.bytes >= limit;
 
     // VLESS command 2 = UDP. Workers has no outbound UDP socket, so only DNS (port 53)
     // works, through DNS-over-HTTPS. UDP packets are prefixed with a 2-byte length.
-    if (parsed.cmd === 2) {
+    if (kind === 'vless' && parsed.cmd === 2) {
       if (parsed.port !== 53) throw new Error('udp: only DNS port 53 is supported');
       server.send(new Uint8Array([parsed.version, 0]));
 
@@ -167,6 +176,80 @@ async function flow(server, env, state, early) {
       return;
     }
 
+    // Trojan command 3 = UDP. Same DNS-only limit. Each packet has its own address header.
+    if (kind === 'trojan' && parsed.cmd === 3) {
+      let pending = parsed.rest;
+      let queue = Promise.resolve();
+      let closed = false;
+
+      const stop = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          server.close();
+        } catch {}
+      };
+
+      const handlePacket = async (frame) => {
+        if (closed || overLimit()) return stop();
+        const reply = await resolveDns(frame.payload);
+        if (!reply || closed) return;
+        if (overLimit()) return stop();
+        state.bytes += reply.byteLength;
+        const out = new Uint8Array(frame.addrHeader.byteLength + 4 + reply.byteLength);
+        out.set(frame.addrHeader, 0);
+        const h = frame.addrHeader.byteLength;
+        out[h] = (reply.byteLength >> 8) & 0xff;
+        out[h + 1] = reply.byteLength & 0xff;
+        out[h + 2] = 0x0d;
+        out[h + 3] = 0x0a;
+        out.set(reply, h + 4);
+        try {
+          server.send(out);
+        } catch {}
+        if (overLimit()) stop();
+      };
+
+      const drain = () => {
+        while (pending.byteLength >= 1 && !closed) {
+          const frame = parseTrojanUdp(pending);
+          if (!frame) break;
+          pending = pending.subarray(frame.end);
+          state.bytes += frame.payload.byteLength;
+          if (overLimit()) return stop();
+          if (frame.port !== 53) {
+            console.error('trojan: udp only DNS port 53 is supported');
+            continue;
+          }
+          if (!frame.payload.byteLength) continue;
+          queue = queue.then(() => handlePacket(frame)).catch(() => {});
+        }
+      };
+
+      server.addEventListener('message', (ev) => {
+        const chunk = toBytes(ev.data);
+        if (!chunk.byteLength || closed) return;
+        const next = new Uint8Array(pending.byteLength + chunk.byteLength);
+        next.set(pending);
+        next.set(chunk, pending.byteLength);
+        pending = next;
+        drain();
+      });
+      server.addEventListener('error', stop);
+
+      drain();
+      if (!closed) {
+        await new Promise((resolve) => {
+          server.addEventListener('close', resolve, { once: true });
+          server.addEventListener('error', resolve, { once: true });
+        });
+      }
+      await queue;
+      return;
+    }
+
+    if (parsed.cmd !== 1) throw new Error('unsupported command');
+
     writer = socket.writable.getWriter();
 
     const sendToSocket = async (chunk) => {
@@ -176,7 +259,8 @@ async function flow(server, env, state, early) {
       if (overLimit()) throw new Error('quota');
     };
 
-    server.send(new Uint8Array([parsed.version, 0]));
+    // VLESS sends a 2-byte response header; Trojan does not.
+    if (kind === 'vless') server.send(new Uint8Array([parsed.version, 0]));
 
     if (parsed.rest.byteLength > 0) {
       await sendToSocket(parsed.rest);
@@ -219,7 +303,7 @@ async function flow(server, env, state, early) {
       if (overLimit()) break;
     }
   } catch (e) {
-    if (e && e.message && e.message !== 'closed' && e.message !== 'Stream was cancelled.') console.error('vless: flow error', e.message);
+    if (e && e.message && e.message !== 'closed' && e.message !== 'Stream was cancelled.') console.error('proxy: flow error', e.message);
   } finally {
     try {
       if (writer) writer.close().catch(() => {});
@@ -236,7 +320,6 @@ async function flow(server, env, state, early) {
           .bind(state.bytes, state.user.id)
           .run();
       } catch {}
-      userCache.delete(state.user.uuid);
     }
   }
 }

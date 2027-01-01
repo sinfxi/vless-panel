@@ -14,13 +14,15 @@ export const SCRIPT_B = `
         html += '<div class="actions">';
         html += '<button class="small ghost" data-act="sub">لینک اشتراک</button>';
         html += '<button class="small ghost" data-act="copySub">کپی ساب</button>';
+        html += '<button class="small ghost" data-act="copyVless">کپی VLESS</button>';
+        html += '<button class="small ghost" data-act="copyTrojan">کپی Trojan</button>';
         html += '<button class="small ghost" data-act="toggle">' + (u.enabled ? 'غیرفعال' : 'فعال') + '</button>';
         html += '<button class="small ghost" data-act="reset">صفر کردن مصرف</button>';
         html += '<button class="small danger" data-act="del">حذف</button>';
         html += '</div></div>';
         html += '<div class="meta">مصرف: ' + gb(u.used_bytes) + ' از ' + (u.quota_bytes > 0 ? gb(u.quota_bytes) + ' گیگ' : 'نامحدود') + ' &nbsp;|&nbsp; انقضا: ' + faDate(u.expires_at) + '</div>';
         html += '<div class="bar"><i style="width:' + pct + '%"></i></div>';
-        html += '<div class="meta">UUID: ' + esc(u.uuid) + '</div>';
+        html += '<div class="meta">UUID / پسورد Trojan: ' + esc(u.uuid) + '</div>';
         html += '<div class="subbox hidden" data-role="sub"></div>';
         html += '</div>';
       });
@@ -59,6 +61,24 @@ export const SCRIPT_B = `
         var u = (r.data || []).find(function (x) { return x.id === id; });
         if (!u) return;
         copyText(subUrl(u), btn);
+      });
+      return;
+    }
+    if (act === 'copyVless' || act === 'copyTrojan') {
+      api('/api/users').then(function (r) {
+        var u = (r.data || []).find(function (x) { return x.id === id; });
+        if (!u) return;
+        var s = settingsCache || {};
+        var host = s.host || location.host;
+        var port = s.port || '443';
+        var sni = s.sni || host;
+        var path = s.path || '/ws';
+        var label = encodeURIComponent((s.name ? s.name + '-' : '') + u.name);
+        var q = 'security=tls&type=ws&host=' + encodeURIComponent(sni) + '&path=' + encodeURIComponent(path) + '&sni=' + encodeURIComponent(sni);
+        var link = act === 'copyVless'
+          ? 'vless://' + u.uuid + '@' + host + ':' + port + '?encryption=none&' + q + '#' + label
+          : 'trojan://' + encodeURIComponent(u.uuid) + '@' + host + ':' + port + '?' + q + '#' + label;
+        copyText(link, btn);
       });
       return;
     }

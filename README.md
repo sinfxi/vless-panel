@@ -1,6 +1,6 @@
-# پنل VLESS روی Cloudflare Workers
+# پنل VLESS و Trojan روی Cloudflare Workers
 
-یک پنل ساده و سبک برای مدیریت کاربران VLESS روی Cloudflare Workers و D1.
+یک پنل ساده و سبک برای مدیریت کاربران VLESS و Trojan روی Cloudflare Workers و D1.
 
 ## امکانات
 
@@ -8,22 +8,25 @@
 - ساخت، ویرایش، فعال/غیرفعال کردن و حذف کاربر
 - محدودیت حجم (گیگابایت) و مدت زمان (روز) برای هر کاربر
 - نمایش مصرف واقعی هر کاربر و صفر کردن آن
-- پروکسی VLESS روی WebSocket (TLS) در همان Worker
-- لینک اشتراک (`/sub/<token>`) سازگار با Hiddify، v2rayNG، Karing و ...
+- پروکسی VLESS و Trojan روی WebSocket (TLS) در همان Worker و همان مسیر WebSocket
+- لینک اشتراک (`/sub/<token>`) سازگار با Hiddify، v2rayNG، Karing و ... (شامل هر دو کانفیگ VLESS و Trojan)
 - هدر `Subscription-Userinfo` برای نمایش حجم و انقضا در کلاینت
 
 ## محدودیت‌ها
 
-- فقط VLESS روی WebSocket پشتیبانی می‌شود. XHTTP و gRPC وجود ندارد.
+- فقط VLESS و Trojan روی WebSocket پشتیبانی می‌شوند. XHTTP و gRPC وجود ندارد.
+- در Trojan، رمز کاربر همان UUID اوست. سرور پروتکل را از روی اولین بایت تشخیص می‌دهد، پس هر دو پروتکل از یک مسیر WebSocket استفاده می‌کنند.
 - TCP روی همه‌ی پورت‌ها کار می‌کند، به‌جز پورت 25 (Cloudflare اجازه نمی‌دهد). اتصال به IPهای خود Cloudflare و آدرس‌های خصوصی هم مسدود است.
 - Cloudflare Workers سوکت UDP خروجی ندارد. پس UDP فقط برای DNS (پورت 53) کار می‌کند و کوئری‌ها از راه DNS-over-HTTPS فرستاده می‌شوند. UDP به پورت‌های دیگر (مثل QUIC یا بازی) پشتیبانی نمی‌شود.
-- فقط یک کانفیگ برای هر کاربر ساخته می‌شود.
+- برای هر کاربر یک UUID است؛ همان UUID در لینک VLESS و به عنوان رمز لینک Trojan استفاده می‌شود.
 
 ## ساختار فایل‌ها
 
 | فایل | کار |
 | --- | --- |
-| `src/worker.js` | کد Worker: پنل، API، لینک اشتراک و پروکسی VLESS |
+| `src/worker.js` | کد Worker: پنل، API، لینک اشتراک و پروکسی VLESS/Trojan |
+| `src/vless.js` | پروکسی VLESS و Trojan روی WebSocket |
+| `src/trojan-proto.js` | خواندن هدر Trojan و SHA-224 |
 | `schema.sql` | جدول‌های دیتابیس D1 |
 | `wrangler.toml` | تنظیمات Cloudflare Worker |
 | `.github/workflows/deploy.yml` | استقرار خودکار با GitHub Actions |
@@ -81,7 +84,7 @@ npm run deploy
 2. با رمز ادمین وارد شو.
 3. در بخش «تنظیمات کانفیگ» دامنه‌ی اتصال، پورت (پیش‌فرض 443)، مسیر WebSocket (پیش‌فرض `/ws`) و SNI را بگذار و ذخیره کن.
 4. کاربر جدید بساز.
-5. دکمه‌ی «کپی ساب» را بزن و لینک را در Hiddify یا v2rayNG وارد کن.
+5. دکمه‌ی «کپی ساب» را بزن و لینک را در Hiddify یا v2rayNG وارد کن. با دکمه‌های «کپی VLESS» و «کپی Trojan» هم می‌توانی هر کانفیگ را تنها کپی کنی.
 
 مسیر WebSocket در Worker ثابت نیست: هر درخواست WebSocket روی هر مسیری قبول می‌شود، پس می‌توانی مسیر را عوض کنی.
 
