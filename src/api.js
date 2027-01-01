@@ -2,6 +2,42 @@ import { json, hmac, safeEqual, isAuthed, getSettings, saveSetting, publicUser, 
 
 /* ---------------- API ---------------- */
 
+// Push user state changes to the Gate Durable Object, which open proxy
+// connections read. Failures are ignored: the next connection or edit syncs again.
+function gateStub(env) {
+  return env.GATE ? env.GATE.get(env.GATE.idFromName('panel4')) : null;
+}
+function gateState(u) {
+  return { id: u.id, uuid: u.uuid, enabled: u.enabled, expires_at: u.expires_at, quota_bytes: u.quota_bytes, used_bytes: u.used_bytes };
+}
+async function gateSet(env, user) {
+  const g = gateStub(env);
+  if (!g) return null;
+  try {
+    return await g.set(user.id, user.id ? gateState(user) : null);
+  } catch (e) {
+    console.error('gateSet err', e && e.message);
+    return 'ERR ' + (e && e.message);
+  }
+}
+async function gateDel(env, id) {
+  const g = gateStub(env);
+  if (!g) return;
+  try {
+    await g.set(id, null);
+  } catch {}
+}
+async function gateSyncAll(env) {
+  const g = gateStub(env);
+  if (!g) return;
+  try {
+    const res = await env.DB.prepare('SELECT * FROM vp_users').all();
+    const map = {};
+    for (const u of res.results || []) map[String(u.id)] = gateState(u);
+    await g.replaceAll(map);
+  } catch {}
+}
+
 export async function handleApi(request, env, url) {
   const path = url.pathname;
   const method = request.method;
@@ -36,6 +72,7 @@ export async function handleApi(request, env, url) {
   if (!(await isAuthed(request, env))) {
     return json({ error: 'ابتدا وارد شوید' }, 401);
   }
+
 
   // settings
   if (path === '/api/settings' && method === 'GET') {
@@ -120,6 +157,7 @@ export async function handleApi(request, env, url) {
     } catch (e) {
       return json({ error: 'بازیابی ناموفق بود: ' + (e && e.message ? e.message : 'خطای دیتابیس') }, 400);
     }
+    await gateSyncAll(env);
     return json({ ok: true, mode, users: users.length, settings: await getSettings(env) });
   }
 
@@ -151,6 +189,7 @@ export async function handleApi(request, env, url) {
       .run();
     const id = res.meta?.last_row_id;
     const user = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
+    await gateSet(env, user);
     return json(publicUser(user), 201);
   }
 
@@ -164,6 +203,7 @@ export async function handleApi(request, env, url) {
     if (m[2] && method === 'POST') {
       await env.DB.prepare('UPDATE vp_users SET used_bytes = 0 WHERE id = ?').bind(id).run();
       const fresh = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
+      await gateSet(env, fresh);
       return json(publicUser(fresh));
     }
 
@@ -194,11 +234,13 @@ export async function handleApi(request, env, url) {
         .bind(name, enabled, quotaBytes, expiresAt, id)
         .run();
       const fresh = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
+      await gateSet(env, fresh);
       return json(publicUser(fresh));
     }
 
     if (method === 'DELETE') {
       await env.DB.prepare('DELETE FROM vp_users WHERE id = ?').bind(id).run();
+      await gateDel(env, id);
       return json({ ok: true });
     }
   }

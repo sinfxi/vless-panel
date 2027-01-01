@@ -1,20 +1,7 @@
-import { isActive, safeEqual } from './util.js';
+import { isActive } from './util.js';
 import { connect } from 'cloudflare:sockets';
 import { parseVless, toBytes, readFirstMessage } from './vless-proto.js';
 import { parseTrojan, parseTrojanUdp, trojanHash } from './trojan-proto.js';
-
-async function findVlessUser(env, uuid) {
-  return env.DB.prepare('SELECT * FROM vp_users WHERE uuid = ?').bind(uuid).first();
-}
-
-// Trojan has no UUID: the password is the user's UUID, and the client sends SHA-224 of it.
-async function findTrojanUser(env, hash) {
-  const res = await env.DB.prepare('SELECT * FROM vp_users WHERE enabled = 1').all();
-  for (const u of res.results || []) {
-    if (safeEqual(trojanHash(u.uuid), hash)) return u;
-  }
-  return null;
-}
 
 function decodeBase64(str) {
   if (!str) return null;
@@ -46,7 +33,7 @@ async function resolveDns(query) {
   return null;
 }
 
-export async function handleWs(request, env) {
+export async function handleWs(request, env, gate) {
   if (request.headers.get('Upgrade') !== 'websocket') {
     return new Response('Expected WebSocket', { status: 426 });
   }
@@ -56,15 +43,22 @@ export async function handleWs(request, env) {
   const server = pair[1];
   server.accept();
 
-  const state = { user: null, bytes: 0, socket: null, server };
+  const state = { user: null, bytes: 0, socket: null, server, stopped: false };
+  state.stop = () => {
+    if (state.stopped) return;
+    state.stopped = true;
+    try { server.close(1000, 'disabled'); } catch {}
+    try { if (state.socket) state.socket.close(); } catch {}
+  };
+
   const early = decodeBase64(request.headers.get('sec-websocket-protocol') || '');
 
-  flow(server, env, state, early).catch(() => {});
+  flow(server, env, state, early, gate).catch(() => {});
 
   return new Response(null, { status: 101, webSocket: client });
 }
 
-async function flow(server, env, state, early) {
+async function flow(server, env, state, early, gate) {
   let writer = null;
   try {
     let buf = early && early.byteLength ? early : new Uint8Array(0);
@@ -88,7 +82,7 @@ async function flow(server, env, state, early) {
     if (kind === 'trojan' && parsed.cmd !== 1 && parsed.cmd !== 3) throw new Error('unsupported trojan command');
 
     // Start the target connection and the user lookup at the same time.
-    const userPromise = kind === 'vless' ? findVlessUser(env, parsed.uuid) : findTrojanUser(env, parsed.hash);
+    const userPromise = kind === 'vless' ? Promise.resolve(gate.findVless(parsed.uuid)) : Promise.resolve(gate.findTrojan(parsed.hash));
     let socket = null;
     if (parsed.cmd === 1) {
       if (parsed.port === 25) throw new Error('tcp port 25 is prohibited by Cloudflare');
@@ -104,6 +98,23 @@ async function flow(server, env, state, early) {
     const limit = user.quota_bytes > 0 ? user.quota_bytes - user.used_bytes : Infinity;
     const overLimit = () => state.bytes >= limit;
 
+    // Re-check the user while data flows, so an open connection closes soon after the
+    // user is disabled, expired or out of quota. The Gate holds the current state and
+    // is updated by the API on every change. The check is cheap (in-memory), so it
+    // runs on every chunk and packet.
+    const stillActive = async () => {
+      if (!gate || !(await gate.check(user.id, state))) {
+        console.log('proxy: closing inactive user or over quota', user.id);
+        try { server.close(1000, 'disabled'); } catch {}
+        return false;
+      }
+      return true;
+    };
+
+    if (gate) {
+      gate.attach(user.id, state);
+    }
+
     // VLESS command 2 = UDP. Workers has no outbound UDP socket, so only DNS (port 53)
     // works, through DNS-over-HTTPS. UDP packets are prefixed with a 2-byte length.
     if (kind === 'vless' && parsed.cmd === 2) {
@@ -117,24 +128,21 @@ async function flow(server, env, state, early) {
       const stop = () => {
         if (closed) return;
         closed = true;
-        try {
-          server.close();
-        } catch {}
+        try { server.close(); } catch {}
+        try { if (state.socket) state.socket.close(); } catch {}
       };
 
       const handlePacket = async (pkt) => {
-        if (closed || overLimit()) return stop();
+        if (closed || overLimit() || !(await stillActive())) return stop();
         const reply = await resolveDns(pkt);
         if (!reply || closed) return;
-        if (overLimit()) return stop();
+        if (overLimit() || !(await stillActive())) return stop();
         state.bytes += reply.byteLength;
         const out = new Uint8Array(2 + reply.byteLength);
         out[0] = (reply.byteLength >> 8) & 0xff;
         out[1] = reply.byteLength & 0xff;
         out.set(reply, 2);
-        try {
-          server.send(out);
-        } catch {}
+        try { server.send(out); } catch {}
         if (overLimit()) stop();
       };
 
@@ -185,16 +193,15 @@ async function flow(server, env, state, early) {
       const stop = () => {
         if (closed) return;
         closed = true;
-        try {
-          server.close();
-        } catch {}
+        try { server.close(); } catch {}
+        try { if (state.socket) state.socket.close(); } catch {}
       };
 
       const handlePacket = async (frame) => {
-        if (closed || overLimit()) return stop();
+        if (closed || overLimit() || !(await stillActive())) return stop();
         const reply = await resolveDns(frame.payload);
         if (!reply || closed) return;
-        if (overLimit()) return stop();
+        if (overLimit() || !(await stillActive())) return stop();
         state.bytes += reply.byteLength;
         const out = new Uint8Array(frame.addrHeader.byteLength + 4 + reply.byteLength);
         out.set(frame.addrHeader, 0);
@@ -204,9 +211,7 @@ async function flow(server, env, state, early) {
         out[h + 2] = 0x0d;
         out[h + 3] = 0x0a;
         out.set(reply, h + 4);
-        try {
-          server.send(out);
-        } catch {}
+        try { server.send(out); } catch {}
         if (overLimit()) stop();
       };
 
@@ -254,6 +259,7 @@ async function flow(server, env, state, early) {
 
     const sendToSocket = async (chunk) => {
       if (overLimit()) throw new Error('quota');
+      if (!(await stillActive())) throw new Error('inactive user');
       await writer.write(chunk);
       state.bytes += chunk.byteLength;
       if (overLimit()) throw new Error('quota');
@@ -271,25 +277,17 @@ async function flow(server, env, state, early) {
       const chunk = toBytes(ev.data);
       if (!chunk.byteLength) return;
       queue = queue.then(() => sendToSocket(chunk)).catch(() => {
-        try {
-          server.close();
-        } catch {}
-        try {
-          socket.close();
-        } catch {}
+        try { server.close(); } catch {}
+        try { socket.close(); } catch {}
       });
     });
 
     server.addEventListener('close', () => {
       queue.then(() => writer.close()).catch(() => {});
-      try {
-        socket.close();
-      } catch {}
+      try { socket.close(); } catch {}
     });
     server.addEventListener('error', () => {
-      try {
-        socket.close();
-      } catch {}
+      try { socket.close(); } catch {}
     });
 
     const reader = socket.readable.getReader();
@@ -298,6 +296,7 @@ async function flow(server, env, state, early) {
       if (done) break;
       if (!value || !value.byteLength) continue;
       if (overLimit()) break;
+      if (!(await stillActive())) break;
       state.bytes += value.byteLength;
       server.send(value);
       if (overLimit()) break;
@@ -305,21 +304,19 @@ async function flow(server, env, state, early) {
   } catch (e) {
     if (e && e.message && e.message !== 'closed' && e.message !== 'Stream was cancelled.') console.error('proxy: flow error', e.message);
   } finally {
-    try {
-      if (writer) writer.close().catch(() => {});
-    } catch {}
-    try {
-      if (state.socket) state.socket.close();
-    } catch {}
-    try {
-      server.close();
-    } catch {}
+    try { if (writer) writer.close().catch(() => {}); } catch {}
+    try { if (state.socket) state.socket.close(); } catch {}
+    try { server.close(); } catch {}
+    if (gate && state.user) gate.detach(state.user.id, state);
     if (state.user && state.bytes > 0) {
       try {
         await env.DB.prepare('UPDATE vp_users SET used_bytes = used_bytes + ? WHERE id = ?')
           .bind(state.bytes, state.user.id)
           .run();
       } catch {}
+      if (gate) {
+        try { await gate.addUsed(state.user.id, state.bytes); } catch {}
+      }
     }
   }
 }

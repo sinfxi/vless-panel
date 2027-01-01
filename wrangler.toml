@@ -9,5 +9,14 @@ binding = "DB"
 database_name = "telegram-account-db"
 database_id = "35ad388f-6f5c-4e2a-a3b0-b015b099ed14"
 
+# Durable Object برای بررسی وضعیت کاربر در اتصال‌های باز
+[[durable_objects.bindings]]
+name = "GATE"
+class_name = "Gate"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Gate"]
+
 # رمز ادمین به صورت Secret تنظیم شده است:
 #   npx wrangler secret put ADMIN_PASSWORD

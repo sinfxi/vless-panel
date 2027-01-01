@@ -1,14 +1,14 @@
 import { handleApi } from './api.js';
 import { handleSub } from './sub.js';
-import { handleWs } from './vless.js';
 import { PANEL_HTML } from './panel.js';
+export { Gate } from './gate.js';
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (request.headers.get('Upgrade') === 'websocket') {
-      return handleWs(request, env);
+      return env.GATE.get(env.GATE.idFromName('panel4')).fetch(request);
     }
 
     if (url.pathname.startsWith('/sub/')) return handleSub(request, env, url);
