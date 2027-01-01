@@ -89,6 +89,52 @@ export const SCRIPT_A = `
     });
   };
 
+  function backupMsg(text, kind) {
+    var el = $('backupMsg');
+    el.textContent = text;
+    el.className = 'msg ' + (kind || '');
+  }
+
+  $('backupBtn').onclick = function () {
+    backupMsg('در حال ساخت فایل...', '');
+    fetch('/api/backup', { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('bad status');
+      return r.json();
+    }).then(function (data) {
+      var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      var d = new Date();
+      function p(n) { return (n < 10 ? '0' : '') + n; }
+      var stamp = d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'vless-panel-backup-' + stamp + '.json';
+      document.body.appendChild(a); a.click(); document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+      backupMsg('فایل پشتیبان دانلود شد (' + (data.users ? data.users.length : 0) + ' کاربر)', 'ok');
+    }).catch(function () { backupMsg('دریافت پشتیبان ناموفق بود', 'err'); });
+  };
+
+  $('restoreBtn').onclick = function () {
+    var file = $('restoreFile').files[0];
+    if (!file) { backupMsg('اول فایل پشتیبان را انتخاب کن', 'err'); return; }
+    var mode = $('restoreMode').value;
+    if (mode === 'replace' && !confirm('همه کاربران و تنظیمات فعلی پاک و با فایل پشتیبان جایگزین می‌شوند. ادامه می‌دهی؟')) return;
+    backupMsg('در حال بازیابی...', '');
+    file.text().then(function (text) {
+      var data = JSON.parse(text);
+      data.mode = mode;
+      return api('/api/restore', { method: 'POST', body: JSON.stringify(data) });
+    }).then(function (r) {
+      if (r.ok) {
+        backupMsg('بازیابی انجام شد (' + r.data.users + ' کاربر)', 'ok');
+        $('restoreFile').value = '';
+        loadAll();
+      } else {
+        backupMsg((r.data && r.data.error) || 'بازیابی ناموفق بود', 'err');
+      }
+    }).catch(function () { backupMsg('فایل پشتیبان معتبر نیست', 'err'); });
+  };
+
   function subUrl(u) {
     var host = settingsCache.host || location.host;
     var scheme = location.protocol === 'https:' ? 'https' : 'http';

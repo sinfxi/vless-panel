@@ -15,7 +15,8 @@ export const HEAD = `<!DOCTYPE html>
   .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:16px; }
   label { display:block; font-size:12px; color:var(--muted); margin:0 0 5px; }
   input, button, select { font-family:inherit; font-size:14px; }
-  input[type=text], input[type=password], input[type=number] { width:100%; padding:9px 11px; border-radius:9px; border:1px solid var(--line); background:#0e1428; color:var(--text); outline:none; }
+  input[type=text], input[type=password], input[type=number], select { width:100%; padding:9px 11px; border-radius:9px; border:1px solid var(--line); background:#0e1428; color:var(--text); outline:none; }
+  input[type=file] { font-size:12px; color:var(--muted); max-width:100%; }
   input:focus { border-color:var(--accent); }
   .grid { display:grid; gap:12px; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); }
   .row { display:flex; gap:10px; align-items:end; flex-wrap:wrap; }

@@ -54,6 +54,75 @@ export async function handleApi(request, env, url) {
     return json(await getSettings(env));
   }
 
+  // backup / restore (users + settings)
+  if (path === '/api/backup' && method === 'GET') {
+    const res = await env.DB.prepare('SELECT * FROM vp_users ORDER BY id').all();
+    return json({ app: 'vless-panel', version: 1, exported_at: Date.now(), settings: await getSettings(env), users: res.results || [] });
+  }
+  if (path === '/api/restore' && method === 'POST') {
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: 'درخواست نامعتبر' }, 400);
+    }
+    if (!body || !Array.isArray(body.users)) return json({ error: 'فایل پشتیبان نامعتبر است' }, 400);
+    const mode = body.mode === 'replace' ? 'replace' : 'merge';
+    const inSettings = body.settings && typeof body.settings === 'object' ? body.settings : {};
+    const users = [];
+    for (const raw of body.users) {
+      if (!raw || typeof raw !== 'object') return json({ error: 'کاربر نامعتبر در فایل پشتیبان' }, 400);
+      const name = String(raw.name || '').trim();
+      const uuid = String(raw.uuid || '').trim();
+      const token = String(raw.token || '').trim();
+      if (!name || !uuid || !token) return json({ error: 'کاربر نامعتبر در فایل پشتیبان' }, 400);
+      users.push({
+        id: Number.isInteger(raw.id) && raw.id > 0 ? raw.id : null,
+        name,
+        uuid,
+        token,
+        enabled: raw.enabled ? 1 : 0,
+        quota_bytes: Math.max(0, Math.round(Number(raw.quota_bytes) || 0)),
+        used_bytes: Math.max(0, Math.round(Number(raw.used_bytes) || 0)),
+        expires_at: Number(raw.expires_at) > 0 ? Math.round(Number(raw.expires_at)) : null,
+        created_at: Number(raw.created_at) > 0 ? Math.round(Number(raw.created_at)) : Date.now(),
+      });
+    }
+    try {
+      if (mode === 'replace') {
+        await env.DB.prepare('DELETE FROM vp_users').run();
+        await env.DB.prepare('DELETE FROM vp_settings').run();
+        for (let i = 0; i < users.length; i += 50) {
+          const chunk = users.slice(i, i + 50);
+          await env.DB.batch(chunk.map((u) =>
+            env.DB.prepare(
+              'INSERT INTO vp_users (id, name, uuid, token, enabled, quota_bytes, used_bytes, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            ).bind(u.id, u.name, u.uuid, u.token, u.enabled, u.quota_bytes, u.used_bytes, u.expires_at, u.created_at)
+          ));
+        }
+      } else {
+        for (const u of users) {
+          const old = await env.DB.prepare('SELECT id FROM vp_users WHERE uuid = ?').bind(u.uuid).first();
+          if (old) {
+            await env.DB.prepare(
+              'UPDATE vp_users SET name = ?, token = ?, enabled = ?, quota_bytes = ?, used_bytes = ?, expires_at = ? WHERE id = ?'
+            ).bind(u.name, u.token, u.enabled, u.quota_bytes, u.used_bytes, u.expires_at, old.id).run();
+          } else {
+            await env.DB.prepare(
+              'INSERT INTO vp_users (name, uuid, token, enabled, quota_bytes, used_bytes, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+            ).bind(u.name, u.uuid, u.token, u.enabled, u.quota_bytes, u.used_bytes, u.expires_at, u.created_at).run();
+          }
+        }
+      }
+      for (const key of ['host', 'port', 'path', 'sni', 'name']) {
+        if (typeof inSettings[key] === 'string') await saveSetting(env, key, inSettings[key]);
+      }
+    } catch (e) {
+      return json({ error: 'بازیابی ناموفق بود: ' + (e && e.message ? e.message : 'خطای دیتابیس') }, 400);
+    }
+    return json({ ok: true, mode, users: users.length, settings: await getSettings(env) });
+  }
+
   // users list / create
   if (path === '/api/users' && method === 'GET') {
     const res = await env.DB.prepare('SELECT * FROM vp_users ORDER BY id DESC').all();

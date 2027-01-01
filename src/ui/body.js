@@ -32,6 +32,18 @@ export const BODY = `
   </div>
 
   <div class="card">
+    <h2>پشتیبان‌گیری و بازیابی</h2>
+    <p class="muted" style="margin:0 0 10px">فایل پشتیبان شامل کاربران و تنظیمات است. برای جابه‌جایی داده‌ها، فایل را روی Worker دیگر بازیابی کن.</p>
+    <div class="row">
+      <div style="flex:0 0 auto"><button id="backupBtn">دریافت فایل پشتیبان</button></div>
+      <div><label>فایل پشتیبان (JSON)</label><input id="restoreFile" type="file" accept=".json,application/json"></div>
+      <div style="flex:0 0 auto"><label>روش بازیابی</label><select id="restoreMode"><option value="merge">ادغام با داده‌های فعلی</option><option value="replace">جایگزینی کامل داده‌های فعلی</option></select></div>
+      <div style="flex:0 0 auto"><button id="restoreBtn" class="ghost">بازیابی</button></div>
+    </div>
+    <div id="backupMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
     <h2>کاربر جدید</h2>
     <div class="row">
       <div><label>نام کاربر</label><input id="u_name" type="text" placeholder="مثلا: Ali"></div>
