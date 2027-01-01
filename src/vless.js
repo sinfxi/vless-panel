@@ -28,6 +28,22 @@ function decodeBase64(str) {
   }
 }
 
+const DOH_URLS = ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query'];
+
+async function resolveDns(query) {
+  for (const url of DOH_URLS) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/dns-message', accept: 'application/dns-message' },
+        body: query,
+      });
+      if (res.ok) return new Uint8Array(await res.arrayBuffer());
+    } catch {}
+  }
+  return null;
+}
+
 export async function handleWs(request, env) {
   if (request.headers.get('Upgrade') !== 'websocket') {
     return new Response('Expected WebSocket', { status: 426 });
@@ -63,19 +79,95 @@ async function flow(server, env, state, early) {
 
     // Start the target connection and the user lookup at the same time.
     const userPromise = findUser(env, parsed.uuid);
-    const socket = connect({ hostname: parsed.host, port: parsed.port });
-    state.socket = socket;
-    socket.opened.catch((e) => console.error('vless: connect failed', parsed.host, parsed.port, e && e.message));
+    let socket = null;
+    if (parsed.cmd === 1) {
+      if (parsed.port === 25) throw new Error('tcp port 25 is prohibited by Cloudflare');
+      socket = connect({ hostname: parsed.host, port: parsed.port });
+      state.socket = socket;
+      socket.opened.catch((e) => console.error('vless: connect failed', parsed.host, parsed.port, e && e.message));
+    }
 
     const user = await userPromise;
     if (!isActive(user)) throw new Error('inactive user');
     state.user = user;
 
-    writer = socket.writable.getWriter();
-
     const limit = user.quota_bytes > 0 ? user.quota_bytes - user.used_bytes : Infinity;
 
     const overLimit = () => state.bytes >= limit;
+
+    // VLESS command 2 = UDP. Workers has no outbound UDP socket, so only DNS (port 53)
+    // works, through DNS-over-HTTPS. UDP packets are prefixed with a 2-byte length.
+    if (parsed.cmd === 2) {
+      if (parsed.port !== 53) throw new Error('udp: only DNS port 53 is supported');
+      server.send(new Uint8Array([parsed.version, 0]));
+
+      let pending = parsed.rest;
+      let queue = Promise.resolve();
+      let closed = false;
+
+      const stop = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          server.close();
+        } catch {}
+      };
+
+      const handlePacket = async (pkt) => {
+        if (closed || overLimit()) return stop();
+        const reply = await resolveDns(pkt);
+        if (!reply || closed) return;
+        if (overLimit()) return stop();
+        state.bytes += reply.byteLength;
+        const out = new Uint8Array(2 + reply.byteLength);
+        out[0] = (reply.byteLength >> 8) & 0xff;
+        out[1] = reply.byteLength & 0xff;
+        out.set(reply, 2);
+        try {
+          server.send(out);
+        } catch {}
+        if (overLimit()) stop();
+      };
+
+      const drain = () => {
+        while (pending.byteLength >= 2) {
+          const len = (pending[0] << 8) | pending[1];
+          if (!len) {
+            pending = pending.subarray(2);
+            continue;
+          }
+          if (pending.byteLength < 2 + len) break;
+          const pkt = pending.slice(2, 2 + len);
+          pending = pending.subarray(2 + len);
+          state.bytes += pkt.byteLength;
+          if (overLimit()) return stop();
+          queue = queue.then(() => handlePacket(pkt)).catch(() => {});
+        }
+      };
+
+      server.addEventListener('message', (ev) => {
+        const chunk = toBytes(ev.data);
+        if (!chunk.byteLength || closed) return;
+        const next = new Uint8Array(pending.byteLength + chunk.byteLength);
+        next.set(pending);
+        next.set(chunk, pending.byteLength);
+        pending = next;
+        drain();
+      });
+      server.addEventListener('error', stop);
+
+      drain();
+      if (!closed) {
+        await new Promise((resolve) => {
+          server.addEventListener('close', resolve, { once: true });
+          server.addEventListener('error', resolve, { once: true });
+        });
+      }
+      await queue;
+      return;
+    }
+
+    writer = socket.writable.getWriter();
 
     const sendToSocket = async (chunk) => {
       if (overLimit()) throw new Error('quota');

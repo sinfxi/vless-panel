@@ -24,7 +24,7 @@ export function parseVless(buf) {
   if (off + 4 > buf.length) return null;
   const cmd = buf[off];
   off += 1;
-  if (cmd !== 1) return null; // TCP only
+  if (cmd !== 1 && cmd !== 2) return null; // 1 = TCP, 2 = UDP
   const port = (buf[off] << 8) | buf[off + 1];
   off += 2;
   const atyp = buf[off];
@@ -51,7 +51,7 @@ export function parseVless(buf) {
     return null;
   }
   if (!host || !port) return null;
-  return { version, uuid, host, port, rest: buf.subarray(off) };
+  return { version, uuid, cmd, host, port, rest: buf.subarray(off) };
 }
 
 export function readFirstMessage(server) {
@@ -70,3 +70,4 @@ export function readFirstMessage(server) {
     server.addEventListener('close', onClose);
   });
 }
+
