@@ -32,6 +32,7 @@ async function flow(server, env, state) {
 
     const socket = connect({ hostname: parsed.host, port: parsed.port });
     state.socket = socket;
+    socket.opened.catch((e) => console.error('vless: connect failed', parsed.host, parsed.port, e && e.message));
     writer = socket.writable.getWriter();
 
     const limit = user.quota_bytes > 0 ? user.quota_bytes - user.used_bytes : Infinity;
@@ -87,8 +88,8 @@ async function flow(server, env, state) {
       server.send(value);
       if (overLimit()) break;
     }
-  } catch {
-    // connection ended or invalid
+  } catch (e) {
+    if (e && e.message && e.message !== 'closed' && e.message !== 'Stream was cancelled.') console.error('vless: flow error', e.message);
   } finally {
     try {
       if (writer) writer.close().catch(() => {});
