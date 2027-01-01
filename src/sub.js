@@ -21,7 +21,7 @@ export function buildLink(user, s, requestHost) {
 
 export async function handleSub(request, env, url) {
   const token = url.pathname.slice('/sub/'.length);
-  const user = await env.DB.prepare('SELECT * FROM users WHERE token = ?').bind(token).first();
+  const user = await env.DB.prepare('SELECT * FROM vp_users WHERE token = ?').bind(token).first();
   if (!user) return new Response('Not found', { status: 404 });
   if (!isActive(user)) return new Response('Disabled or expired', { status: 403 });
 
@@ -44,3 +44,4 @@ export async function handleSub(request, env, url) {
   }
   return new Response(toBase64(link + '\n') + '\n', { headers });
 }
+

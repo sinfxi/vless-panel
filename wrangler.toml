@@ -3,12 +3,11 @@ main = "src/worker.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
-# بعد از ساخت دیتابیس D1، مقدار database_id را اینجا بگذار
+# دیتابیس D1 با پیشوند جدول vp_ استفاده می‌شود.
 [[d1_databases]]
 binding = "DB"
-database_name = "vless-panel"
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_name = "telegram-account-db"
+database_id = "35ad388f-6f5c-4e2a-a3b0-b015b099ed14"
 
-# رمز ادمین را به صورت Secret تنظیم کن، نه اینجا:
+# رمز ادمین به صورت Secret تنظیم شده است:
 #   npx wrangler secret put ADMIN_PASSWORD
-# یا از داشبورد Cloudflare -> Workers -> Settings -> Variables and Secrets

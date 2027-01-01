@@ -87,7 +87,7 @@ export function isActive(user) {
 
 export async function getSettings(env) {
   const out = { host: '', port: '443', path: '/ws', sni: '', name: 'VLESS-WS' };
-  const res = await env.DB.prepare('SELECT key, value FROM settings').all();
+  const res = await env.DB.prepare('SELECT key, value FROM vp_settings').all();
   for (const row of res.results || []) {
     if (row.key in out) out[row.key] = row.value;
   }
@@ -96,7 +96,7 @@ export async function getSettings(env) {
 
 export async function saveSetting(env, key, value) {
   await env.DB.prepare(
-    'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    'INSERT INTO vp_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
   )
     .bind(key, String(value))
     .run();
@@ -116,3 +116,4 @@ export function publicUser(u) {
     active: isActive(u),
   };
 }
+

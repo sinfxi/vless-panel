@@ -56,7 +56,7 @@ export async function handleApi(request, env, url) {
 
   // users list / create
   if (path === '/api/users' && method === 'GET') {
-    const res = await env.DB.prepare('SELECT * FROM users ORDER BY id DESC').all();
+    const res = await env.DB.prepare('SELECT * FROM vp_users ORDER BY id DESC').all();
     return json((res.results || []).map(publicUser));
   }
   if (path === '/api/users' && method === 'POST') {
@@ -76,12 +76,12 @@ export async function handleApi(request, env, url) {
     const quotaBytes = Math.round(quotaGb * GB);
     const expiresAt = days > 0 ? Date.now() + days * DAY : null;
     const res = await env.DB.prepare(
-      'INSERT INTO users (name, uuid, token, enabled, quota_bytes, used_bytes, expires_at, created_at) VALUES (?, ?, ?, 1, ?, 0, ?, ?)'
+      'INSERT INTO vp_users (name, uuid, token, enabled, quota_bytes, used_bytes, expires_at, created_at) VALUES (?, ?, ?, 1, ?, 0, ?, ?)'
     )
       .bind(name, uuid, token, quotaBytes, expiresAt, Date.now())
       .run();
     const id = res.meta?.last_row_id;
-    const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+    const user = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
     return json(publicUser(user), 201);
   }
 
@@ -89,12 +89,12 @@ export async function handleApi(request, env, url) {
   const m = path.match(/^\/api\/users\/(\d+)(\/reset)?$/);
   if (m) {
     const id = Number(m[1]);
-    const user = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+    const user = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
     if (!user) return json({ error: 'کاربر پیدا نشد' }, 404);
 
     if (m[2] && method === 'POST') {
-      await env.DB.prepare('UPDATE users SET used_bytes = 0 WHERE id = ?').bind(id).run();
-      const fresh = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+      await env.DB.prepare('UPDATE vp_users SET used_bytes = 0 WHERE id = ?').bind(id).run();
+      const fresh = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
       return json(publicUser(fresh));
     }
 
@@ -120,19 +120,20 @@ export async function handleApi(request, env, url) {
         expiresAt = d > 0 ? Date.now() + d * DAY : null;
       }
       await env.DB.prepare(
-        'UPDATE users SET name = ?, enabled = ?, quota_bytes = ?, expires_at = ? WHERE id = ?'
+        'UPDATE vp_users SET name = ?, enabled = ?, quota_bytes = ?, expires_at = ? WHERE id = ?'
       )
         .bind(name, enabled, quotaBytes, expiresAt, id)
         .run();
-      const fresh = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(id).first();
+      const fresh = await env.DB.prepare('SELECT * FROM vp_users WHERE id = ?').bind(id).first();
       return json(publicUser(fresh));
     }
 
     if (method === 'DELETE') {
-      await env.DB.prepare('DELETE FROM users WHERE id = ?').bind(id).run();
+      await env.DB.prepare('DELETE FROM vp_users WHERE id = ?').bind(id).run();
       return json({ ok: true });
     }
   }
 
   return json({ error: 'مسیر پیدا نشد' }, 404);
 }
+

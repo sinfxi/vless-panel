@@ -1,4 +1,5 @@
-CREATE TABLE IF NOT EXISTS users (
+-- جدول‌ها با پیشوند vp_ ساخته می‌شوند تا با جدول‌های دیگر دیتابیس تداخل نکنند.
+CREATE TABLE IF NOT EXISTS vp_users (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,
   uuid TEXT NOT NULL UNIQUE,
@@ -10,7 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
   created_at INTEGER NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS settings (
+CREATE TABLE IF NOT EXISTS vp_settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );

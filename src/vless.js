@@ -26,7 +26,7 @@ async function flow(server, env, state) {
     const parsed = parseVless(first);
     if (!parsed) throw new Error('bad vless header');
 
-    const user = await env.DB.prepare('SELECT * FROM users WHERE uuid = ?').bind(parsed.uuid).first();
+    const user = await env.DB.prepare('SELECT * FROM vp_users WHERE uuid = ?').bind(parsed.uuid).first();
     if (!isActive(user)) throw new Error('inactive user');
     state.user = user;
 
@@ -101,10 +101,11 @@ async function flow(server, env, state) {
     } catch {}
     if (state.user && state.bytes > 0) {
       try {
-        await env.DB.prepare('UPDATE users SET used_bytes = used_bytes + ? WHERE id = ?')
+        await env.DB.prepare('UPDATE vp_users SET used_bytes = used_bytes + ? WHERE id = ?')
           .bind(state.bytes, state.user.id)
           .run();
       } catch {}
     }
   }
 }
+
